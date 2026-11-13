@@ -2114,3 +2114,17 @@ func TestJudgeOnCaseSeesEveryCaseBeforeReturn(t *testing.T) {
 		t.Fatalf("OnCase called %d times for a compile error", calls)
 	}
 }
+
+// A row without a filter of its own (the JVM, Go, Node, PHP) still runs its cases with the network
+// closed; a row's own rule is kept as it is.
+func TestRunSeccompClosesTheNetworkOfUnfilteredRows(t *testing.T) {
+	for rule, want := range map[string]string{
+		sandbox.SeccompNone: sandbox.SeccompNet,
+		sandbox.SeccompCCpp: sandbox.SeccompCCpp,
+		sandbox.SeccompGen:  sandbox.SeccompGen,
+	} {
+		if got := runSeccomp(rule); got != want {
+			t.Errorf("runSeccomp(%q) = %q, want %q", rule, got, want)
+		}
+	}
+}

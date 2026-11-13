@@ -24,7 +24,7 @@
   {"lang": "java", "file": "re.java", "expect": 4},
   {"lang": "java", "file": "ce.java", "expect": -2},
   {"lang": "java", "file": "exec.java", "expect": 4, "exit": 42, "policy": true, "note": "only with the row's real run command (security manager + java.policy): starting a process is a SecurityException"},
-  {"lang": "java", "file": "socket.java", "expect": 4, "exit": 42, "policy": true, "note": "only with the row's real run command (security manager + java.policy): connecting is a SecurityException"},
+  {"lang": "java", "file": "socket.java", "expect": 4, "exit": 1, "policy": true, "note": "only with the row's real run command (security manager + java.policy): the run filter (net) refuses the socket before the policy's connect check, an IOException"},
   {"lang": "python2", "file": "ac.py", "expect": 0},
   {"lang": "python2", "file": "wa.py", "expect": -1},
   {"lang": "python2", "file": "tle.py", "expect": 1},
@@ -45,10 +45,12 @@
   {"lang": "javascript", "file": "wa.js", "expect": -1},
   {"lang": "javascript", "file": "tle.js", "expect": 1},
   {"lang": "javascript", "file": "re.js", "expect": 4},
+  {"lang": "javascript", "file": "net.js", "expect": 0, "note": "connects to the network: the run filter of rows without one (net) refuses every socket with EACCES, and the program then answers; a connection that reaches the network prints NET (WA)"},
   {"lang": "javascript", "note": "no ce entry: the row has no compile command, so a syntax error is only found when the program runs, and then it is a runtime error (re)"},
   {"lang": "php", "file": "ac.php", "expect": 0},
   {"lang": "php", "file": "wa.php", "expect": -1},
   {"lang": "php", "file": "tle.php", "expect": 1},
   {"lang": "php", "file": "re.php", "expect": 4},
+  {"lang": "php", "file": "net.php", "expect": 0, "note": "connects to the network: the run filter of rows without one (net) refuses every socket with EACCES, and the program then answers; a connection that reaches the network prints NET (WA)"},
   {"lang": "php", "note": "no ce entry: the row has no compile command, so a syntax error is only found when the program runs, and then it is a runtime error (re)"}
 ]
