@@ -16,7 +16,7 @@
  * would let LD_PRELOAD and friends reach.
  *
  *   judge-runner --uid U --gid G [--groups G1,G2...] --cpu-ms N --real-ms N --as N --stack N
- *                --fsize N --nproc N [--seccomp c_cpp|general] [--exe PATH] [--chdir DIR]
+ *                --fsize N --nproc N [--seccomp c_cpp|general|net] [--exe PATH] [--chdir DIR]
  *                [--stdin P] [--stdout P] [--stderr P] [--wait-fd N] -- argv...
  *
  * --wait-fd N: before it forks the program the shim reads one byte from fd N and closes
@@ -252,7 +252,8 @@ static int parse_args(int argc, char **argv, struct config *c)
     c->argv = &argv[i];
     if (c->exe == NULL)
         c->exe = c->argv[0];
-    if (c->seccomp != NULL && strcmp(c->seccomp, "c_cpp") != 0 && strcmp(c->seccomp, "general") != 0)
+    if (c->seccomp != NULL && strcmp(c->seccomp, "c_cpp") != 0 && strcmp(c->seccomp, "general") != 0 &&
+        strcmp(c->seccomp, "net") != 0)
         return -1;
     return 0;
 }
@@ -282,6 +283,10 @@ static const char *const c_cpp_allow[] = {
     /* prlimit64 is not here: see add_prlimit_rules */
 };
 
+/* io_uring can open files and create sockets without the calls the filters deny: general kills
+ * it, net answers ENOSYS (a runtime that probes it at start, as libuv 1.45+ does, then falls back). */
+static const char *const io_uring_calls[] = {"io_uring_setup", "io_uring_enter", "io_uring_register"};
+
 /* general: default ALLOW, these are killed. */
 static const char *const general_deny[] = {
     /* QingdaoU/Judger src/rules/general.c, branch newnew */
@@ -293,8 +298,7 @@ static const char *const general_deny[] = {
     "tkill", "pidfd_send_signal", "pidfd_getfd", "pidfd_open",
     "creat",   /* open for writing without flags to check */
     "openat2", /* its flags are in a struct the filter cannot read */
-    /* io_uring can open files and create sockets without the calls denied above */
-    "io_uring_setup", "io_uring_enter", "io_uring_register",
+    /* io_uring: see io_uring_calls */
     /* The open rules keep a run from opening a file for writing; these make or move filesystem
      * entries without opening one (a flood of inodes is kernel memory charged to the container,
      * and spec 5.1a wants a filtered run unable to create or rename anything), or make a
@@ -443,6 +447,7 @@ static int add_ioctl_tcgets_rule(scmp_filter_ctx ctx)
 static int load_seccomp(const char *rule, const char *exe)
 {
     int allow_list = strcmp(rule, "c_cpp") == 0;
+    int net_only = strcmp(rule, "net") == 0;
     scmp_filter_ctx ctx = seccomp_init(allow_list ? SCMP_ACT_KILL_PROCESS : SCMP_ACT_ALLOW);
     size_t i;
     int rc = -1;
@@ -460,9 +465,23 @@ static int load_seccomp(const char *rule, const char *exe)
         if (add_execve_rule(ctx, 1, exe) != 0 || add_open_rules(ctx, 1) != 0 || add_ioctl_tcgets_rule(ctx) != 0 ||
             add_prlimit_rules(ctx, 1) != 0)
             goto out;
+    } else if (net_only) {
+        /* net: default ALLOW, only the network is closed, for the runs of the rows that have no filter
+         * of their own (the JVM, Go, Node, PHP). Every socket() fails with EACCES, whatever its family:
+         * no socket is ever made, so there is nothing to send with, and a runtime that only probes (the
+         * JVM opens one on its security manager's first denied check, even for System.exit) carries on
+         * instead of being killed. socketpair (Node's child processes) makes only AF_UNIX pairs. */
+        for (i = 0; i < sizeof(io_uring_calls) / sizeof(io_uring_calls[0]); i++)
+            if (add_simple(ctx, SCMP_ACT_ERRNO(ENOSYS), io_uring_calls[i]) != 0)
+                goto out;
+        if (add_simple(ctx, SCMP_ACT_ERRNO(EACCES), "socket") != 0)
+            goto out;
     } else {
         for (i = 0; i < sizeof(general_deny) / sizeof(general_deny[0]); i++)
             if (add_simple(ctx, SCMP_ACT_KILL_PROCESS, general_deny[i]) != 0)
+                goto out;
+        for (i = 0; i < sizeof(io_uring_calls) / sizeof(io_uring_calls[0]); i++)
+            if (add_simple(ctx, SCMP_ACT_KILL_PROCESS, io_uring_calls[i]) != 0)
                 goto out;
         for (i = 0; i < sizeof(general_deny_foreign_signal) / sizeof(general_deny_foreign_signal[0]); i++) {
             int nr = resolve(general_deny_foreign_signal[i]);

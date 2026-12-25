@@ -28,6 +28,10 @@ const (
 	SeccompNone = ""
 	SeccompCCpp = "c_cpp"
 	SeccompGen  = "general"
+	// SeccompNet closes only the network (every socket() fails with EACCES, io_uring with ENOSYS).
+	// The judge engine gives it to the runs of the rows whose rule is "" (seccomp_rules.md); a row
+	// cannot name it.
+	SeccompNet = "net"
 )
 
 const devNull = "/dev/null"
@@ -123,7 +127,7 @@ func (s Spec) validate() error {
 		return fmt.Errorf("%w: supplementary group 0 is not allowed", errInvalidSpec)
 	}
 	switch s.Seccomp {
-	case SeccompNone, SeccompCCpp, SeccompGen:
+	case SeccompNone, SeccompCCpp, SeccompGen, SeccompNet:
 	default:
 		return fmt.Errorf("%w: unknown seccomp rule %q", errInvalidSpec, s.Seccomp)
 	}

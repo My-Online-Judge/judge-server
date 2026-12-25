@@ -57,7 +57,8 @@ What a job owns is closed to every other slot, with the slot's gid as the key (`
   so the server never holds a case's whole output in memory.
 - Under the `c_cpp` and `general` filters a run cannot open a file for writing and, under `general`, cannot make, link,
   rename or truncate an entry (`mkdir`, `mknod`, `symlink`, `link`, `rename`, `truncate`, `memfd_create` and their at-forms are
-  denied; see `internal/sandbox/seccomp_rules.md`); the rows that run with no filter (Java, Go, JavaScript, PHP) can write
+  denied; see `internal/sandbox/seccomp_rules.md`); the rows that have no filter of their own (Java, Go, JavaScript, PHP) run
+  under `net`, which only refuses every socket and io_uring, and can write
   only in their own `TMPDIR`, on the small tmpfs.
 - Residual, accepted (spec 5.1a): the uids 12001 and 12003 are shared by both sandbox containers and both slots; the slot
   uids are the same numbers in both sandbox containers.
@@ -137,7 +138,7 @@ Everything runs in Docker: there is no Go toolchain on the development machine.
 | `make vet` | `go vet ./...` |
 | `make image` | the image that ships (`--target runtime`), tagged `judge-server:$(VERSION)` (default `dev`) |
 | `make sandbox-test` | `scripts/sandbox-test.sh`: builds the test image and runs every `sandbox`-tagged test in it, with the server's privileges |
-| `make smoke` | `scripts/smoke.sh`: starts the shipped image over mutual TLS and talks to it with grpcurl (a C++ and a Java `Judge` call, the Java row having no seccomp filter) |
+| `make smoke` | `scripts/smoke.sh`: starts the shipped image over mutual TLS and talks to it with grpcurl (a C++ and a Java `Judge` call, the Java row having no seccomp filter of its own, so its run gets `net`) |
 
 `scripts/sandbox-test.sh` is the proof that the real engine judges real programs. It runs
 `docker run --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add SETGID --cap-add SETUID
@@ -173,7 +174,10 @@ entry with a `note` and no `file` says why a verdict has no program.
   nothing left on `/work`), `crlf` and `stderr` (both AC: spec 4.3);
 - `c/socket.c` (`socket()` under `c_cpp`: RE), `python3/fork.py` (`os.fork()` under `general`: RE);
 - `java/exec.java`, `java/socket.java`: judged only with the java row's real run command (security manager and
-  `/opt/oj/java.policy`), where starting a process or connecting is a `SecurityException` (the programs exit 42);
+  `/opt/oj/java.policy`), where starting a process is a `SecurityException` (exit 42) and the socket is refused by the run
+  filter `net` before the policy's connect check (an `IOException`, exit 1);
+- `javascript/net.js`, `php/net.php`: connect to the network; under `net` the socket is refused with `EACCES` and the
+  program answers (AC), a connection that reaches the network prints `NET` (WA);
 - `checker/`: special-judge programs (`ok`, `wa`, `spj`, `spj_ce`, `spj_crash`), judged by `TestEngineCheckerCorpus`.
 
 The tests also cover: output flood (truncation and `du /work` under 10 MiB afterwards), a bundle whose input file is gone,

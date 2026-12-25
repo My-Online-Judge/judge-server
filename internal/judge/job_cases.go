@@ -248,7 +248,7 @@ func (j *job) runProgram(ctx context.Context, name, in, outPath string) (sandbox
 		MaxStack:        maxStack,
 		MaxOutputBytes:  cfg.OutputFileCap,
 		MaxProcs:        maxProcs,
-		Seccomp:         r.Lang.Run.SeccompRule,
+		Seccomp:         runSeccomp(r.Lang.Run.SeccompRule),
 		Cgroup:          j.cgFile(),
 	})
 	j.sweep("run of case " + name)
@@ -264,4 +264,14 @@ func (j *job) runProgram(ctx context.Context, name, in, outPath string) (sandbox
 		res.MemoryBytes = max(res.MemoryBytes, r.MaxMemory+1)
 	}
 	return res, nil
+}
+
+// runSeccomp is the filter a case's run gets: the row's rule, except that a row without one (the
+// JVM, Go, Node, PHP) still has the network closed (sandbox.SeccompNet), so a program cannot send
+// what it reads to the outside or to the services the sandbox can reach (seccomp_rules.md).
+func runSeccomp(rule string) string {
+	if rule == sandbox.SeccompNone {
+		return sandbox.SeccompNet
+	}
+	return rule
 }

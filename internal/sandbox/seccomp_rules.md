@@ -1,7 +1,8 @@
 # Seccomp rules of the judge-runner shim
 
-`runner.c` loads one of two filters just before `execve`, after `PR_SET_NO_NEW_PRIVS` (so no `CAP_SYS_ADMIN` is
-needed). They are ports of the two rule sets of qduoj's Judger, with the additions below. Everything the shim does
+`runner.c` loads one of three filters just before `execve`, after `PR_SET_NO_NEW_PRIVS` (so no `CAP_SYS_ADMIN` is
+needed). `c_cpp` and `general` are ports of the two rule sets of qduoj's Judger, with the additions below; `net` is ours
+(see "The `net` rule"). Everything the shim does
 besides seccomp (rlimits, uid switch, `oom_score_adj`) is described in `runner.c`.
 
 ## Provenance
@@ -117,6 +118,19 @@ headers do not define the syscall number; the filter kills on the number whether
 
 Left allowed on purpose: `socketpair` (and an AF_UNIX socket made that way; `socket(AF_UNIX)` itself is answered with EACCES, above), `prctl`, `mmap` with `PROT_EXEC`, `fcntl`,
 and signals to oneself.
+
+## The `net` rule
+
+The rows whose rule is `''` (Java, Go, JavaScript, PHP: the JVM, the Go runtime and Node cannot live under `general`) have no
+filter of their own, and the judge engine runs their cases under `net` instead of nothing (`runSeccomp` in
+`internal/judge/job_cases.go`; a row cannot name it, compiles keep no filter). Default allow; every `socket()`, whatever its
+family, fails with `EACCES`, and `io_uring_setup`, `io_uring_enter` and `io_uring_register` fail with `ENOSYS` (io_uring can
+make a socket without `socket(2)`; a runtime that probes it at start, as libuv 1.45+ does, falls back). No socket is ever made,
+so a program cannot reach what its sandbox can reach (on k3s the run shares the worker's pod network: kube-dns, Kafka, MinIO,
+submission-service) nor leak a test input through a DNS query. Refused rather than killed: the JVM opens a socket on its
+security manager's first denied check, even for `System.exit`, and a kill there would make ordinary Java submissions RE.
+`socketpair` stays allowed (it makes only AF_UNIX pairs; Node's child processes use it). `TestRunSeccompNet`,
+`TestRunSeccompClosesTheNetworkOfUnfilteredRows`, corpus `javascript/net.js`, `php/net.php`, `java/socket.java`.
 
 ## The open rules (`c_cpp` and `general`)
 

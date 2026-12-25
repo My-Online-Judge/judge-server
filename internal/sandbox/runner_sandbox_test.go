@@ -1281,6 +1281,36 @@ func TestRunSeccompDenyTable(t *testing.T) {
 	}
 }
 
+// net closes only the network: every socket(), whatever its family, fails with EACCES (no socket is
+// made, and the program goes on: the JVM opens one on its security manager's first denied check);
+// io_uring, which could make a socket without socket(2), fails with ENOSYS; and the calls general
+// kills, which the JVM, Go, Node and PHP need (fork, clone3, mkdir), are not stopped. The control
+// run without a filter shows the probes really make their sockets.
+func TestRunSeccompNet(t *testing.T) {
+	needRoot(t)
+	dir := newDir(t)
+	exe := probe(t)
+	for _, what := range []string{"socket", "socket_netlink", "socket_wide"} {
+		if what != "socket_wide" { // a kernel may refuse the widened family by itself
+			control := execSpec(dir, exe, SeccompNone, what)
+			if res := run(t, control); res.Signal != 0 || res.ExitCode != 0 || strings.TrimSpace(readFile(t, control.Stdout)) == "-1" {
+				t.Fatalf("control run of %s: %+v, output %q: the probe made no socket", what, res, readFile(t, control.Stdout))
+			}
+		}
+		s := execSpec(dir, exe, SeccompNet, what)
+		res := run(t, s)
+		if res.Signal != 0 || res.Error != 0 || res.ExitCode != 0 || strings.TrimSpace(readFile(t, s.Stdout)) != "-1" {
+			t.Errorf("%s under net: %+v, output %q, want the call to fail (-1) and the program to end normally", what, res, readFile(t, s.Stdout))
+		}
+	}
+	for _, what := range []string{"io_uring_setup", "io_uring_enter", "io_uring_register", "fork", "clone3", "mkdir"} {
+		res := run(t, execSpec(dir, exe, SeccompNet, what))
+		if res.Signal != 0 || res.Error != 0 || (res.ExitCode != 0 && res.ExitCode != 77) {
+			t.Errorf("%s under net: %+v, want it to run to the end", what, res)
+		}
+	}
+}
+
 func TestRunSeccompGeneralAllowsOwnSignalsAndReadOnlyOpen(t *testing.T) {
 	needRoot(t)
 	dir := newDir(t)
