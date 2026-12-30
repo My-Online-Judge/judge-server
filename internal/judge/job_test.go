@@ -220,9 +220,16 @@ func testChecker(version string) *Checker {
 			Command: gcc + " -O2 {src_path} -o {exe_path}",
 		},
 		ExeName:     "spj-{spj_version}",
-		Command:     "{exe_path} {in_file_path} {user_out_file_path}",
+		Command:     "{exe_path} {in_file_path} {user_out_file_path} {answer_file_path}",
 		SeccompRule: "c_cpp",
 	}
+}
+
+// testlibChecker is testChecker with a source that includes testlib.h.
+func testlibChecker(version string) *Checker {
+	ck := testChecker(version)
+	ck.Src = "#include \"testlib.h\"\nint main() { return 0; }"
+	return ck
 }
 
 // prints makes the program of every case write out and exit 0.
@@ -921,7 +928,7 @@ func TestJudgeCheckerFlow(t *testing.T) {
 	for i, cs := range b.Cases {
 		userOut := filepath.Join(f.jobDir("job1"), "out", cs.Name+".out")
 		s := checks[slices.IndexFunc(checks, func(s sandbox.Spec) bool { return s.Argv[1] == cs.InputPath })]
-		if want := []string{spjExe, cs.InputPath, userOut}; !slices.Equal(s.Argv, want) {
+		if want := []string{spjExe, cs.InputPath, userOut, filepath.Join(b.Dir, cs.Name+".out")}; !slices.Equal(s.Argv, want) {
 			t.Errorf("case %d checker argv = %v, want %v", i, s.Argv, want)
 		}
 		if s.Seccomp != "c_cpp" || s.UID != 12003 || s.GID != 12100 || !slices.Equal(s.Groups, []uint32{12003}) {
@@ -1208,6 +1215,23 @@ func TestJudgeCheckerWorksWithInlineCases(t *testing.T) {
 	b := bundle.Inline([]bundle.InlineCase{{Input: []byte("a\n"), Output: []byte("x\n")}})
 	spjExe := filepath.Join(f.spjDir("v1"), "spj-v1")
 	f.fake.Script(gcc, testutil.Step{Files: map[string][]byte{tmpExe(spjExe, "job1"): nil}})
+	var atRun bool // the answer file exists while the program runs
+	var atCheck struct {
+		content string
+		mode    fs.FileMode
+		gid     uint32
+	}
+	f.fake.Script(f.exe("job1"), testutil.Step{Inspect: func(sandbox.Spec) {
+		_, err := os.Stat(filepath.Join(f.jobDir("job1"), "in", "1.ans"))
+		atRun = err == nil
+	}})
+	f.fake.Script(spjExe, testutil.Step{Inspect: func(s sandbox.Spec) {
+		raw, _ := os.ReadFile(s.Argv[len(s.Argv)-1])
+		atCheck.content = string(raw)
+		if fi, err := os.Stat(s.Argv[len(s.Argv)-1]); err == nil {
+			atCheck.mode, atCheck.gid = fi.Mode(), fi.Sys().(*syscall.Stat_t).Gid
+		}
+	}})
 	req := cppRequest(b)
 	req.Checker = testChecker("v1") // the request is authoritative: the bundle is not marked SPJ
 
@@ -1219,8 +1243,121 @@ func TestJudgeCheckerWorksWithInlineCases(t *testing.T) {
 		t.Errorf("Result = %d, want 0", out.Cases[0].Result)
 	}
 	checks := f.fake.CallsFor(spjExe)
-	if want := []string{spjExe, filepath.Join(f.jobDir("job1"), "in", "1.in"), filepath.Join(f.jobDir("job1"), "out", "1.out")}; len(checks) != 1 || !slices.Equal(checks[0].Argv, want) {
+	in, answer := filepath.Join(f.jobDir("job1"), "in", "1.in"), filepath.Join(f.jobDir("job1"), "in", "1.ans")
+	if want := []string{spjExe, in, filepath.Join(f.jobDir("job1"), "out", "1.out"), answer}; len(checks) != 1 || !slices.Equal(checks[0].Argv, want) {
 		t.Errorf("checker calls = %+v, want one with argv %v", checks, want)
+	}
+	if atRun {
+		t.Error("the expected output was in the job directory while the program ran")
+	}
+	if atCheck.content != "x\n" || atCheck.mode != 0o640 {
+		t.Errorf("answer file at the checker's run = %q %v, want \"x\\n\" 0640", atCheck.content, atCheck.mode)
+	}
+	if os.Geteuid() == 0 && atCheck.gid != uidSPJ {
+		t.Errorf("answer file's group = %d, want %d: the program's own group must not read it", atCheck.gid, uidSPJ)
+	}
+}
+
+// submission-service and the sandbox are deployed apart: the command it sent before the answer file existed still runs
+// the checker with its two files.
+func TestJudgeCheckerRunsTheOldTwoFileCommand(t *testing.T) {
+	f := newFixture(t)
+	b := f.bundle(threeCases[:1], "v1")
+	spjExe := filepath.Join(f.spjDir("v1"), "spj-v1")
+	f.fake.Script(gcc, testutil.Step{Files: map[string][]byte{tmpExe(spjExe, "job1"): nil}})
+	req := cppRequest(b)
+	req.Checker = testChecker("v1")
+	req.Checker.Command = "{exe_path} {in_file_path} {user_out_file_path}"
+
+	out, err := f.judge("job1", req)
+	if err != nil || len(out.Cases) != 1 || out.Cases[0].Result != 0 {
+		t.Fatalf("Judge = %+v, %v, want one accepted case", out, err)
+	}
+	checks := f.fake.CallsFor(spjExe)
+	if want := []string{spjExe, b.Cases[0].InputPath, filepath.Join(f.jobDir("job1"), "out", "1.out")}; len(checks) != 1 || !slices.Equal(checks[0].Argv, want) {
+		t.Errorf("checker calls = %+v, want one with argv %v", checks, want)
+	}
+}
+
+func TestJudgeTestlibCheckerExitCodes(t *testing.T) {
+	tests := []struct {
+		name            string
+		checker         *Checker
+		exit            int
+		result, errCode int32
+	}{
+		{"testlib ok", testlibChecker("v1"), 0, 0, 0},
+		{"testlib wrong answer", testlibChecker("v1"), 1, -1, 0},
+		{"testlib presentation error", testlibChecker("v1"), 2, -1, 0},
+		{"testlib fail", testlibChecker("v1"), 3, 5, -11},
+		{"testlib points", testlibChecker("v1"), 7, 5, -11},
+		{"another checker's exit 2", testChecker("v1"), 2, 5, -11},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			b := f.bundle(threeCases[:1], "v1")
+			spjExe := filepath.Join(f.spjDir("v1"), "spj-v1")
+			f.fake.Script(gcc, testutil.Step{Files: map[string][]byte{tmpExe(spjExe, "job1"): nil}})
+			f.fake.Script(spjExe, testutil.Step{Result: sandbox.Result{ExitCode: tt.exit}})
+			req := cppRequest(b)
+			req.Checker = tt.checker
+
+			out, err := f.judge("job1", req)
+			if err != nil {
+				t.Fatalf("Judge: %v", err)
+			}
+			if got := out.Cases[0]; got.Result != tt.result || got.Error != tt.errCode {
+				t.Errorf("case = %+v, want Result %d, Error %d", got, tt.result, tt.errCode)
+			}
+		})
+	}
+}
+
+// A Run's own input has no expected output. testlib fails on an empty answer file, so its checker is not run and the
+// case says the program ran; another checker may judge by the input alone, so it still runs.
+func TestJudgeInlineCaseWithoutAnExpectedOutput(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		checker *Checker
+		runs    int
+	}{
+		{"testlib checker is skipped", testlibChecker("v1"), 0},
+		{"another checker runs", testChecker("v1"), 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			spjExe := filepath.Join(f.spjDir("v1"), "spj-v1")
+			f.fake.Script(gcc, testutil.Step{Files: map[string][]byte{tmpExe(spjExe, "job1"): nil}})
+			req := cppRequest(bundle.Inline([]bundle.InlineCase{{Input: []byte("a\n")}}))
+			req.Checker = tt.checker
+
+			out, err := f.judge("job1", req)
+			if err != nil {
+				t.Fatalf("Judge: %v", err)
+			}
+			if got := out.Cases[0]; got.Result != 0 || got.Error != 0 {
+				t.Errorf("case = %+v, want it accepted", got)
+			}
+			if n := len(f.fake.CallsFor(spjExe)); n != tt.runs {
+				t.Errorf("checker ran %d times, want %d", n, tt.runs)
+			}
+		})
+	}
+}
+
+func TestUsesTestlib(t *testing.T) {
+	for src, want := range map[string]bool{
+		"#include \"testlib.h\"\nint main() {}":           true,
+		"// a checker\n  #  include <testlib.h>\n":        true,
+		"#include <cstdio>\r\n#include \"testlib.h\"\r\n": true,
+		"#include <cstdio>\nint main() {}":                false,
+		"// #include \"testlib.h\"\nint main() {}":        false,
+		"#include \"mytestlib.h\"\nint main() {}":         false,
+	} {
+		if got := (&Checker{Src: src}).usesTestlib(); got != want {
+			t.Errorf("usesTestlib(%q) = %v, want %v", src, got, want)
+		}
 	}
 }
 
@@ -1609,6 +1746,23 @@ func TestJudgeMissingBundleInputIsErrBundle(t *testing.T) {
 	}
 	_, err := f.judge("job1", cppRequest(b))
 	if !errors.Is(err, ErrBundle) {
+		t.Errorf("Judge error = %v, want ErrBundle", err)
+	}
+	if n := len(f.fake.Calls()); n != 0 {
+		t.Errorf("runner got %d calls, want none before the bundle is known to be whole", n)
+	}
+	f.assertJobDirGone("job1")
+}
+
+func TestJudgeMissingAnswerFileIsErrBundle(t *testing.T) {
+	f := newFixture(t)
+	b := f.bundle(threeCases, "v1")
+	if err := os.Remove(b.Cases[1].AnswerPath); err != nil {
+		t.Fatal(err)
+	}
+	req := cppRequest(b)
+	req.Checker = testChecker("v1")
+	if _, err := f.judge("job1", req); !errors.Is(err, ErrBundle) {
 		t.Errorf("Judge error = %v, want ErrBundle", err)
 	}
 	if n := len(f.fake.Calls()); n != 0 {

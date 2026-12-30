@@ -12,10 +12,11 @@ func TestExpandAll(t *testing.T) {
 		ExeDir:          "/work/j1",
 		InFilePath:      "/test_case/p__abcdef12/1.in",
 		UserOutFilePath: "/work/j1/1.out",
+		AnswerFilePath:  "/test_case/p__abcdef12/1.out",
 		SPJVersion:      "v7",
 	}
-	tmpl := "{src_path}|{exe_path}|{exe_dir}|{in_file_path}|{user_out_file_path}|{spj_version}"
-	want := "/work/j1/main.c|/work/j1/main|/work/j1|/test_case/p__abcdef12/1.in|/work/j1/1.out|v7"
+	tmpl := "{src_path}|{exe_path}|{exe_dir}|{in_file_path}|{user_out_file_path}|{answer_file_path}|{spj_version}"
+	want := "/work/j1/main.c|/work/j1/main|/work/j1|/test_case/p__abcdef12/1.in|/work/j1/1.out|/test_case/p__abcdef12/1.out|v7"
 	if got := Expand(tmpl, v); got != want {
 		t.Errorf("Expand = %q, want %q", got, want)
 	}

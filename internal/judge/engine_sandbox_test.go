@@ -191,7 +191,7 @@ func rowFor(t *testing.T, lang string) languageRow {
 }
 
 // checkerFor is how submission-service builds a checker (JudgeService.buildRequestedEvent):
-// C++, compiled with the cpp row's command and compile memory, run as `spj <in> <user out>`
+// C++, compiled with the cpp row's command and compile memory, run as `spj <in> <user out> <answer>`
 // under c_cpp. version names its cache entry.
 func checkerFor(version, src string) *judge.Checker {
 	cpp := languageRows["cpp"]
@@ -204,7 +204,7 @@ func checkerFor(version, src string) *judge.Checker {
 			MaxCPUTimeMs: 10000, MaxRealTimeMs: 20000,
 		},
 		ExeName:     "spj-{spj_version}",
-		Command:     "{exe_path} {in_file_path} {user_out_file_path}",
+		Command:     "{exe_path} {in_file_path} {user_out_file_path} {answer_file_path}",
 		SeccompRule: "c_cpp",
 	}
 }
@@ -1040,6 +1040,122 @@ func TestEngineCheckerCorpus(t *testing.T) {
 			t.Errorf("the cached checker's mtime changed from %v to %v: it was written again", before.ModTime(), after.ModTime())
 		}
 	})
+}
+
+// installAsWorker gives a bundle the owners and modes judge-worker installs a checker bundle with
+// (test_case_sync.py): the directory 0750, the inputs and the expected outputs 0640, all of group spj, info 0600.
+func installAsWorker(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(path string, gid int, mode os.FileMode) {
+		if err := errors.Join(os.Chown(path, 0, gid), os.Chmod(path, mode)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, e := range entries {
+		if e.Name() == "info" {
+			set(filepath.Join(dir, "info"), 0, 0o600)
+		} else {
+			set(filepath.Join(dir, e.Name()), uidSPJ, 0o640)
+		}
+	}
+	set(dir, uidSPJ, 0o750)
+}
+
+// A checker written with testlib, compiled in the sandbox with the image's testlib.h and the limits submission-service
+// sends, run on a bundle installed as the worker installs it: it reads the expected output, and testlib's exit codes
+// become verdicts (0 AC, 1 and 2 WA, 3 a system error).
+func TestEngineTestlibChecker(t *testing.T) {
+	env := engineEnv(t)
+	cpp := rowFor(t, "cpp")
+	ck := checkerFor("testlib", readSource(t, "checker", "testlib.cpp"))
+	prints := func(s string) string {
+		return "#include <cstdio>\nint main() { std::fputs(\"" + s + "\", stdout); }\n"
+	}
+	garbageAnswer := []struct{ Name, In, Out string }{{"1", "1 2\n", "not a number\n"}}
+
+	for _, tc := range []struct {
+		name, src       string
+		cases           []struct{ Name, In, Out string }
+		result, errCode int32
+	}{
+		{"a right answer", readSource(t, "cpp", "ac.cpp"), sumCases, 0, 0},
+		{"a wrong answer", readSource(t, "cpp", "wa.cpp"), sumCases, -1, 0},
+		{"letters instead of a number", prints("abc"), sumCases, -1, 0},
+		{"output after the answer", prints("3 3"), sumCases[:1], -1, 0},
+		{"no output", prints(""), sumCases, -1, 0},
+		{"an expected output the checker cannot read", readSource(t, "cpp", "ac.cpp"), garbageAnswer, resultSystemErr, -11},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := testutil.WriteBundle(t, env.bundles, fmt.Sprintf("testlib__%08x", env.seq.Add(1)), tc.cases, "testlib")
+			installAsWorker(t, b.Dir)
+			out, wall := env.judge(t, env.request(cpp, tc.src, b, ck))
+			t.Logf("VERDICT checker=testlib.cpp submission=%q wall=%dms %s", tc.name, wall.Milliseconds(), describe(out))
+			if out.CompileError != "" || out.SPJCompileError != "" {
+				t.Fatalf("compile error: submission %q, checker %q", out.CompileError, out.SPJCompileError)
+			}
+			if len(out.Cases) != len(tc.cases) {
+				t.Fatalf("got %d cases, want %d", len(out.Cases), len(tc.cases))
+			}
+			for _, c := range out.Cases {
+				if c.Result != tc.result || c.Error != tc.errCode {
+					t.Errorf("case %s: %s error %d, want %s error %d", c.Name, resultName(c.Result), c.Error, resultName(tc.result), tc.errCode)
+				}
+			}
+			env.assertNoJobs(t)
+		})
+	}
+
+	// A Run: the job writes the expected output for the checker, and a case without one only runs the program.
+	t.Run("inline cases", func(t *testing.T) {
+		b := bundle.Inline([]bundle.InlineCase{
+			{Input: []byte("1 2\n"), Output: []byte("3\n")},
+			{Input: []byte("1 2\n"), Output: []byte("4\n")},
+			{Input: []byte("1 2\n")},
+		})
+		out, _ := env.judge(t, env.request(cpp, readSource(t, "cpp", "ac.cpp"), b, ck))
+		if len(out.Cases) != 3 {
+			t.Fatalf("got %+v, want 3 cases", out)
+		}
+		for i, want := range []int32{0, -1, 0} {
+			if c := out.Cases[i]; c.Result != want || c.Error != 0 {
+				t.Errorf("case %s: %s error %d, want %s", c.Name, resultName(c.Result), c.Error, resultName(want))
+			}
+		}
+		env.assertNoJobs(t)
+	})
+}
+
+// The checker's group may read the expected outputs of an installed bundle; a submission may not, by path or by
+// listing the directory. The paths come in as the program's input.
+func TestEngineSubmissionCannotReadAnswers(t *testing.T) {
+	env := engineEnv(t)
+	const secret = "SECRET-ANSWER"
+	for _, tc := range []struct{ lang, file string }{
+		{"c", "perms_other_slot.c"}, {"go", "perms_other_slot.go"},
+	} {
+		t.Run(tc.lang, func(t *testing.T) {
+			id := fmt.Sprintf("answers__%08x", env.seq.Add(1))
+			dir := filepath.Join(env.bundles, id)
+			paths := []string{filepath.Join(dir, "1.out"), dir}
+			cases := []struct{ Name, In, Out string }{{"1", strings.Join(paths, "\n") + "\n", secret + "\n"}}
+			b := testutil.WriteBundle(t, env.bundles, id, cases, "ok")
+			installAsWorker(t, b.Dir)
+
+			ck := checkerFor("ok", readSource(t, "checker", "ok.cpp"))
+			out, _ := env.judge(t, env.request(rowFor(t, tc.lang), readSource(t, "isolation", tc.file), b, ck))
+			if len(out.Cases) != 1 || out.Cases[0].Error != 0 {
+				t.Fatalf("unexpected outcome: %s", describe(out))
+			}
+			got := strings.TrimSpace(string(out.Cases[0].Output))
+			if want := paths[0] + " EACCES\n" + paths[1] + " EACCES"; got != want {
+				t.Errorf("the program printed\n%s\nwant\n%s", got, want)
+			}
+		})
+	}
 }
 
 // ---- isolation between jobs (spec 5.1a) ----

@@ -128,7 +128,7 @@ func TestJudgeMapsBundleAndChecker(t *testing.T) {
 	req := validRequest()
 	req.Cases = &judgev1.JudgeRequest_TestCaseId{TestCaseId: bundleID}
 	req.Spj = &judgev1.Checker{
-		Version: "v7", Src: "int main(){}", ExeName: "spj-{spj_version}", Command: "{exe_path} {in_file_path} {user_out_file_path}",
+		Version: "v7", Src: "int main(){}", ExeName: "spj-{spj_version}", Command: "{exe_path} {in_file_path} {user_out_file_path} {answer_file_path}",
 		SeccompRule: "general",
 		Compile: &judgev1.CompileConfig{
 			SrcName: "spj-{spj_version}.c", ExeName: "spj-{spj_version}", MaxCpuTimeMs: 3000, MaxRealTimeMs: 10000, MaxMemoryBytes: 1 << 29,
@@ -143,7 +143,7 @@ func TestJudgeMapsBundleAndChecker(t *testing.T) {
 		t.Fatalf("bundle = %+v", got.Bundle)
 	}
 	want := &judge.Checker{
-		Version: "v7", Src: "int main(){}", ExeName: "spj-{spj_version}", Command: "{exe_path} {in_file_path} {user_out_file_path}",
+		Version: "v7", Src: "int main(){}", ExeName: "spj-{spj_version}", Command: "{exe_path} {in_file_path} {user_out_file_path} {answer_file_path}",
 		SeccompRule: "general",
 		Compile: judge.CompileConfig{
 			SrcName: "spj-{spj_version}.c", ExeName: "spj-{spj_version}", MaxCPUTimeMs: 3000, MaxRealTimeMs: 10000, MaxMemory: 1 << 29,
@@ -241,7 +241,7 @@ func TestStatusInlineCap(t *testing.T) {
 	r := startRig(t, rigOptions{cfg: func(c *config.Config) { c.InlineInputCap = 10 }})
 	req := validRequest()
 	req.Cases = &judgev1.JudgeRequest_TestCase{TestCase: &judgev1.InlineTestCases{Cases: []*judgev1.InlineTestCase{
-		{Input: "123456", Output: "x"}, {Input: "12345", Output: "y"}, // 11 bytes of input
+		{Input: "12345", Output: "x"}, {Input: "123", Output: "yz"}, // 8 bytes of input and 3 of expected output
 	}}}
 
 	_, err := r.judge(t, req)
@@ -252,9 +252,9 @@ func TestStatusInlineCap(t *testing.T) {
 
 	// Exactly at the cap is fine.
 	r.fake.fn = answers(judge.Outcome{Cases: []judge.CaseResult{{Name: "1"}, {Name: "2"}}})
-	req.GetTestCase().Cases[1].Input = "1234"
+	req.GetTestCase().Cases[1].Input = "12"
 	if _, err := r.judge(t, req); err != nil {
-		t.Fatalf("10 bytes of input at a cap of 10: %v", err)
+		t.Fatalf("10 bytes of cases at a cap of 10: %v", err)
 	}
 }
 

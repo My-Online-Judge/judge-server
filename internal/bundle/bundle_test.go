@@ -11,6 +11,9 @@ import (
 )
 
 const (
+	// spjInfo is infoOf's extra text for a bundle judged by a checker.
+	spjInfo = `"spj": true, "spj_version": "v1", `
+
 	md5One = "c4ca4238a0b923820dcc509a6f75849b"
 	md5Two = "c81e728d9d4c2f636f067f89cc14862c"
 	testID = "two-sum__abc123de"
@@ -52,6 +55,14 @@ func inputsOf(names ...string) map[string][]byte {
 		m[n+".in"] = []byte("in " + n + "\n")
 	}
 	return m
+}
+
+// withAnswers adds the "<name>.out" file of every name to files.
+func withAnswers(files map[string][]byte, names ...string) map[string][]byte {
+	for _, n := range names {
+		files[n+".out"] = []byte("out " + n + "\n")
+	}
+	return files
 }
 
 func namesOf(b *Bundle) []string {
@@ -161,13 +172,29 @@ func TestLoadLexicographicWhenNotAllNumeric(t *testing.T) {
 
 func TestLoadReadsSPJ(t *testing.T) {
 	root := t.TempDir()
-	writeBundle(t, root, testID, infoOf(`"spj": true, "spj_version": "v1", `, "1"), inputsOf("1"))
+	writeBundle(t, root, testID, infoOf(spjInfo, "1"), withAnswers(inputsOf("1"), "1"))
 	b, err := Load(root, testID)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 	if !b.SPJ || b.SPJVersion != "v1" {
 		t.Errorf("SPJ = %v %q, want true v1", b.SPJ, b.SPJVersion)
+	}
+	if got, want := b.Cases[0].AnswerPath, filepath.Join(b.Dir, "1.out"); got != want {
+		t.Errorf("AnswerPath = %q, want %q: the checker reads the expected output", got, want)
+	}
+}
+
+// Only a checker opens the .out file, so a bundle without one still loads when the file is gone.
+func TestLoadNeedsNoAnswerFileWithoutAChecker(t *testing.T) {
+	root := t.TempDir()
+	writeBundle(t, root, testID, infoOf(`"spj": false, `, "1"), inputsOf("1"))
+	b, err := Load(root, testID)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if b.Cases[0].AnswerPath != "" {
+		t.Errorf("AnswerPath = %q, want empty: no checker reads it", b.Cases[0].AnswerPath)
 	}
 }
 
@@ -230,6 +257,15 @@ func TestLoadCorrupt(t *testing.T) {
 		{name: "input_name nested", info: strings.Replace(infoOf("", "1"), `"1.in"`, `"sub/1.in"`, 1), setup: plant("sub/1.in")},
 		{name: "input_name dot dot", info: strings.Replace(infoOf("", "1"), `"1.in"`, `".."`, 1)},
 		{name: "case name has a slash", info: strings.Replace(infoOf("", "a/b"), `"a/b.in"`, `"x.in"`, 1), setup: plant("x.in")},
+		{name: "checker bundle without 1.out", info: infoOf(spjInfo, "1"), files: inputsOf("1")},
+		{name: "checker bundle without output_name", info: strings.Replace(infoOf(spjInfo, "1"), `"output_name": "1.out", `, "", 1), files: withAnswers(inputsOf("1"), "1")},
+		{name: "output_name climbs out", info: strings.Replace(infoOf(spjInfo, "1"), `"1.out"`, `"../1.out"`, 1), files: inputsOf("1"), setup: plant("../1.out")},
+		{name: "answer is a directory", info: infoOf(spjInfo, "1"), files: inputsOf("1"), setup: func(t *testing.T, dir string) {
+			t.Helper()
+			if err := os.Mkdir(filepath.Join(dir, "1.out"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{name: "input is a directory", info: infoOf("", "1"), setup: func(t *testing.T, dir string) {
 			t.Helper()
 			if err := os.Mkdir(filepath.Join(dir, "1.in"), 0o755); err != nil {
@@ -335,8 +371,8 @@ func TestInlineMD5(t *testing.T) {
 		t.Errorf("Inline bundle has Dir=%q SPJ=%v SPJVersion=%q, want zero values", b.Dir, b.SPJ, b.SPJVersion)
 	}
 	want := []Case{
-		{Name: "1", StrippedOutputMD5: md5One, InputBytes: []byte("1\n")},
-		{Name: "2", StrippedOutputMD5: md5Two, InputBytes: []byte("2\n")},
+		{Name: "1", StrippedOutputMD5: md5One, InputBytes: []byte("1\n"), AnswerBytes: []byte("1 \r\n")},
+		{Name: "2", StrippedOutputMD5: md5Two, InputBytes: []byte("2\n"), AnswerBytes: []byte("2\n")},
 	}
 	if !reflect.DeepEqual(b.Cases, want) {
 		t.Errorf("Cases = %+v, want %+v", b.Cases, want)

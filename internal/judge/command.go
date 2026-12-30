@@ -13,12 +13,12 @@ import (
 // Vars are the values the command placeholders stand for. Empty fields expand
 // to the empty string.
 type Vars struct {
-	SrcPath, ExePath, ExeDir, InFilePath, UserOutFilePath, SPJVersion string
+	SrcPath, ExePath, ExeDir, InFilePath, UserOutFilePath, AnswerFilePath, SPJVersion string
 }
 
 // Expand replaces {src_path}, {exe_path}, {exe_dir}, {in_file_path},
-// {user_out_file_path} and {spj_version} in template. Any other {x} is left as
-// it is, and the substituted values are not scanned again.
+// {user_out_file_path}, {answer_file_path} and {spj_version} in template. Any other
+// {x} is left as it is, and the substituted values are not scanned again.
 func Expand(template string, v Vars) string {
 	return strings.NewReplacer(
 		"{src_path}", v.SrcPath,
@@ -26,6 +26,7 @@ func Expand(template string, v Vars) string {
 		"{exe_dir}", v.ExeDir,
 		"{in_file_path}", v.InFilePath,
 		"{user_out_file_path}", v.UserOutFilePath,
+		"{answer_file_path}", v.AnswerFilePath,
 		"{spj_version}", v.SPJVersion,
 	).Replace(template)
 }
