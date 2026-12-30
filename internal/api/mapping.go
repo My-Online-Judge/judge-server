@@ -34,7 +34,7 @@ func invalidf(format string, args ...any) error {
 
 // toRequest maps a JudgeRequest onto the engine's Request and resolves its cases:
 // a test_case_id is loaded from cfg.TestCaseDir, inline cases are checked against
-// the input cap. It does the cheap checks that need no slot; the engine validates
+// their cap. It does the cheap checks that need no slot; the engine validates
 // the rest (limits, commands, file names, seccomp rules) before it runs anything.
 func toRequest(cfg config.Config, in *judgev1.JudgeRequest) (judge.Request, error) {
 	b, err := resolveCases(cfg, in)
@@ -97,8 +97,9 @@ func resolveCases(cfg config.Config, in *judgev1.JudgeRequest) (*bundle.Bundle, 
 }
 
 // inlineBundle builds the bundle of a Run's cases. At least one case is needed
-// (judging against nothing would accept every submission) and the inputs together
-// may not exceed cfg.InlineInputCap.
+// (judging against nothing would accept every submission) and the inputs and expected
+// outputs together, which the job may write to its directory, may not exceed
+// cfg.InlineInputCap.
 func inlineBundle(cfg config.Config, cases []*judgev1.InlineTestCase) (*bundle.Bundle, error) {
 	if len(cases) == 0 {
 		return nil, invalidf("test_case has no cases")
@@ -106,9 +107,9 @@ func inlineBundle(cfg config.Config, cases []*judgev1.InlineTestCase) (*bundle.B
 	var total int64
 	inline := make([]bundle.InlineCase, len(cases))
 	for i, c := range cases {
-		total += int64(len(c.GetInput()))
+		total += int64(len(c.GetInput()) + len(c.GetOutput()))
 		if total > cfg.InlineInputCap {
-			return nil, invalidf("inline inputs exceed the %d byte cap", cfg.InlineInputCap)
+			return nil, invalidf("inline cases exceed the %d byte cap", cfg.InlineInputCap)
 		}
 		inline[i] = bundle.InlineCase{Input: []byte(c.GetInput()), Output: []byte(c.GetOutput())}
 	}

@@ -29,7 +29,8 @@ var (
 	ErrInvalidID = errors.New("invalid test case id")
 	// ErrNotFound: the bundle directory or its info file does not exist.
 	ErrNotFound = errors.New("test case bundle not found")
-	// ErrCorrupt: the bundle exists but its info file or inputs are unusable.
+	// ErrCorrupt: the bundle exists but its info file, its inputs or, with a
+	// checker, its expected outputs are unusable.
 	ErrCorrupt = errors.New("test case bundle is corrupt")
 )
 
@@ -39,13 +40,16 @@ var (
 )
 
 // Case is one test case. A bundle case has InputPath (an existing regular file)
-// and nil InputBytes; an inline case has InputBytes and an empty InputPath, and
-// the job writes the input where the program reads it.
+// and, when a checker judges the bundle, AnswerPath, the expected output the checker
+// reads (another one). An inline case has InputBytes and AnswerBytes (empty when it has
+// no expected output) and no paths: the job writes them where they are read.
 type Case struct {
 	Name              string
 	InputPath         string
+	AnswerPath        string
 	StrippedOutputMD5 string
 	InputBytes        []byte
+	AnswerBytes       []byte
 }
 
 // Bundle is the ordered set of cases of one problem. Cases are in numeric order
@@ -74,7 +78,7 @@ func ValidateID(id string) error {
 }
 
 // infoFile is the part of the bundle's info file judge-server reads; the
-// remaining keys (sizes, output_md5, output_name) are ignored.
+// remaining keys (sizes, output_md5) are ignored.
 type infoFile struct {
 	TestCaseNumber int                 `json:"test_case_number"`
 	SPJ            bool                `json:"spj"`
@@ -84,6 +88,7 @@ type infoFile struct {
 
 type infoCase struct {
 	InputName         string `json:"input_name"`
+	OutputName        string `json:"output_name"` // read only when a checker judges the bundle
 	StrippedOutputMD5 string `json:"stripped_output_md5"`
 }
 
@@ -129,32 +134,50 @@ func Load(root, id string) (*Bundle, error) {
 
 	cases := make([]Case, 0, len(info.TestCases))
 	for name, tc := range info.TestCases {
-		if !plainName(name) || !plainName(tc.InputName) {
-			return nil, fmt.Errorf("%w: %q: case %q has an unsafe name or input_name %q", ErrCorrupt, id, name, tc.InputName)
+		if !plainName(name) {
+			return nil, fmt.Errorf("%w: %q: case %q has an unsafe name", ErrCorrupt, id, name)
 		}
 		if !md5Pattern.MatchString(tc.StrippedOutputMD5) {
 			return nil, fmt.Errorf("%w: %q: case %q has a bad stripped_output_md5", ErrCorrupt, id, name)
 		}
-		inputPath := filepath.Join(dir, tc.InputName)
-		fi, err := os.Lstat(inputPath)
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("%w: %q: input %s is missing", ErrCorrupt, id, tc.InputName)
+		c := Case{Name: name, StrippedOutputMD5: tc.StrippedOutputMD5}
+		if c.InputPath, err = caseFile(dir, id, "input", tc.InputName); err != nil {
+			return nil, err
 		}
-		if err != nil {
-			return nil, fmt.Errorf("stat input %s of %q: %w", tc.InputName, id, err)
+		if info.SPJ {
+			if c.AnswerPath, err = caseFile(dir, id, "expected output", tc.OutputName); err != nil {
+				return nil, err
+			}
 		}
-		if !fi.Mode().IsRegular() {
-			return nil, fmt.Errorf("%w: %q: input %s is not a regular file", ErrCorrupt, id, tc.InputName)
-		}
-		cases = append(cases, Case{Name: name, InputPath: inputPath, StrippedOutputMD5: tc.StrippedOutputMD5})
+		cases = append(cases, c)
 	}
 	sortCases(cases)
 	return &Bundle{Dir: dir, SPJ: info.SPJ, SPJVersion: info.SPJVersion, Cases: cases}, nil
 }
 
+// caseFile is the path of the file called name in the bundle directory dir, which
+// must be a regular file; what says which file it is in the error.
+func caseFile(dir, id, what, name string) (string, error) {
+	if !plainName(name) {
+		return "", fmt.Errorf("%w: %q: %s has an unsafe file name %q", ErrCorrupt, id, what, name)
+	}
+	path := filepath.Join(dir, name)
+	fi, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("%w: %q: %s %s is missing", ErrCorrupt, id, what, name)
+	}
+	if err != nil {
+		return "", fmt.Errorf("stat %s %s of %q: %w", what, name, id, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("%w: %q: %s %s is not a regular file", ErrCorrupt, id, what, name)
+	}
+	return path, nil
+}
+
 // Inline builds the bundle of cases sent with a request: names "1".."n", no
-// directory, and each case keeps its input bytes. The slices are retained, not
-// copied.
+// directory, and each case keeps its input and expected output bytes. The slices
+// are retained, not copied.
 func Inline(cases []InlineCase) *Bundle {
 	out := make([]Case, len(cases))
 	for i, c := range cases {
@@ -162,6 +185,7 @@ func Inline(cases []InlineCase) *Bundle {
 			Name:              strconv.Itoa(i + 1),
 			StrippedOutputMD5: compare.MD5Hex(compare.Normalize(c.Output)),
 			InputBytes:        c.Input,
+			AnswerBytes:       c.Output,
 		}
 	}
 	return &Bundle{Cases: out}

@@ -24,7 +24,7 @@ import (
 var (
 	// ErrInvalidRequest wraps the reason a request is refused before anything runs.
 	ErrInvalidRequest = errors.New("invalid judge request")
-	// ErrBundle: the test-case bundle is unusable (an input file is gone).
+	// ErrBundle: the test-case bundle is unusable (a case's file is gone).
 	ErrBundle = errors.New("test case bundle unusable")
 )
 
@@ -96,13 +96,19 @@ type LanguageConfig struct {
 }
 
 // Checker is a problem's special judge: its source, how to compile it and how to
-// run it as "exe in_file user_out_file". Version names its cache entry.
+// run it as "exe in_file user_out_file answer_file". Version names its cache entry.
 type Checker struct {
 	Version, Src     string
 	Compile          CompileConfig
 	ExeName, Command string
 	SeccompRule      string
 }
+
+var testlibRE = regexp.MustCompile(`(?m)^[ \t]*#[ \t]*include[ \t]*[<"]testlib\.h[>"]`)
+
+// usesTestlib reports whether the checker is written with testlib (the image has
+// testlib.h), whose exit codes and need for an answer file differ from other checkers'.
+func (ck *Checker) usesTestlib() bool { return testlibRE.MatchString(ck.Src) }
 
 // Request is one judge call: a submission, its limits and the cases to run.
 // Checker is nil when the problem compares output by md5. Slot is the job slot
@@ -221,7 +227,7 @@ func (e *Engine) Judge(ctx context.Context, jobID string, r Request) (out Outcom
 	if err := validate(jobID, &r); err != nil {
 		return Outcome{}, err
 	}
-	if err := checkBundleInputs(r.Bundle); err != nil {
+	if err := checkBundleFiles(r.Bundle); err != nil {
 		return Outcome{}, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -371,15 +377,18 @@ func validSeccomp(rule string) error {
 	return invalidf("unknown seccomp rule %q", rule)
 }
 
-// checkBundleInputs fails with ErrBundle when a bundle case's input file has
-// gone since the bundle was loaded, before any work is spent on the job.
-func checkBundleInputs(b *bundle.Bundle) error {
+// checkBundleFiles fails with ErrBundle when a bundle case's input file, or the
+// expected output its checker reads, has gone since the bundle was loaded, before
+// any work is spent on the job.
+func checkBundleFiles(b *bundle.Bundle) error {
 	for _, c := range b.Cases {
-		if c.InputPath == "" {
-			continue // an inline case: the job writes the input
-		}
-		if err := regularFile(c.InputPath); err != nil {
-			return fmt.Errorf("%w: case %q: %v", ErrBundle, c.Name, err)
+		for _, path := range []string{c.InputPath, c.AnswerPath} {
+			if path == "" {
+				continue // an inline case (the job writes its files), or no checker reads the expected output
+			}
+			if err := regularFile(path); err != nil {
+				return fmt.Errorf("%w: case %q: %v", ErrBundle, c.Name, err)
+			}
 		}
 	}
 	return nil

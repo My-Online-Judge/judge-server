@@ -61,6 +61,8 @@ RUN groupadd -g 12001 compiler && useradd -u 12001 -g 12001 -M -s /usr/sbin/nolo
       groupadd -g $((12100 + i)) code$i && useradd -u $((12100 + i)) -g $((12100 + i)) -M -s /usr/sbin/nologin code$i; \
     done \
  && mkdir -p /work /test_case /etc/oj/tls
+# For checkers written with testlib: on g++'s default include path. Provenance: README, "Image".
+COPY --chmod=0644 third_party/testlib/testlib.h /usr/local/include/testlib.h
 COPY --from=builder-go --chmod=0755 /out/judge-server /usr/local/bin/judge-server
 COPY --from=builder-c --chmod=0755 /src/judge-runner /usr/local/bin/judge-runner
 ENV TZ=Asia/Ho_Chi_Minh

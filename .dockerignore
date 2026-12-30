@@ -5,4 +5,5 @@
 !cmd
 !internal
 !testdata
+!third_party
 !scripts/run-all.sh

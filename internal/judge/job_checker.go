@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/My-Online-Judge/judge-server/internal/bundle"
 	"github.com/My-Online-Judge/judge-server/internal/sandbox"
 )
 
@@ -213,23 +214,40 @@ func (j *job) lockSPJDir() error {
 	return nil
 }
 
-// runChecker runs the checker on case n (the 1-based position) and returns the
+// runChecker runs the checker on case c (n is its 1-based position) and returns the
 // case's result and error code: exit 0 is accepted, exit 1 wrong answer, anything
 // else (another exit code, a signal, a sandbox error) is a system error with
-// error -11. The checker runs as (spj, the slot's gid) with the group spj, so it
-// reads the bundle's input (group spj) and the program's output (group <slot>, see
-// the job layout); its working directory and TMPDIR are the job's run tmp dir. Its own
-// output goes to files in the job's out dir that nobody reads and that are deleted
-// as soon as it has run. Its 1 GiB reservation is taken after the program's was
+// error -11. A testlib checker also exits 2, for an output of the wrong format: a wrong
+// answer. The checker runs as (spj, the slot's gid) with the group spj, so it
+// reads the bundle's input and expected output (group spj) and the program's output
+// (group <slot>, see the job layout); its working directory and TMPDIR are the job's run
+// tmp dir. Its own output goes to files in the job's out dir that nobody reads and that are
+// deleted as soon as it has run. Its 1 GiB reservation is taken after the program's was
 // given back; the slot's uid is swept when it has run.
-func (j *job) runChecker(ctx context.Context, n, name, in, userOut string) (result, errCode int32, err error) {
+//
+// An inline case's expected output is written here, after the program has run, to a file
+// of group spj, so the program cannot read it. An inline case without one is accepted
+// without running a testlib checker, which would fail on the empty file: it only says that
+// the program ran. Any other checker gets the empty file and may judge by the input alone.
+func (j *job) runChecker(ctx context.Context, n string, c bundle.Case, in, userOut string) (result, errCode int32, err error) {
 	ck := j.req.Checker
 	cfg := j.e.d.Cfg
+	name, answer := c.Name, c.AnswerPath
+	if c.InputPath == "" { // an inline case
+		if len(c.AnswerBytes) == 0 && ck.usesTestlib() {
+			return codeOK, 0, nil
+		}
+		answer = filepath.Join(j.inDir, n+".ans")
+		if err := writeNewGroup(answer, c.AnswerBytes, 0o640, int(uidSPJ)); err != nil {
+			return 0, 0, fmt.Errorf("write expected output of case %s: %w", name, err)
+		}
+	}
 	argv, err := Split(Expand(ck.Command, Vars{
 		ExePath:         j.spjExe,
 		ExeDir:          j.spjDir,
 		InFilePath:      in,
 		UserOutFilePath: userOut,
+		AnswerFilePath:  answer,
 		SPJVersion:      ck.Version,
 	}))
 	if err != nil {
@@ -275,7 +293,7 @@ func (j *job) runChecker(ctx context.Context, n, name, in, userOut string) (resu
 		return codeSystem, errCodeSPJ, nil
 	case res.ExitCode == 0:
 		return codeOK, 0, nil
-	case res.ExitCode == 1:
+	case res.ExitCode == 1, res.ExitCode == 2 && ck.usesTestlib():
 		return codeWrongAnswer, 0, nil
 	default:
 		return codeSystem, errCodeSPJ, nil

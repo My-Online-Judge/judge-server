@@ -118,7 +118,7 @@ func (j *job) runCase(ctx context.Context, i int, c bundle.Case) (CaseResult, er
 	}
 
 	if cr.Result == codeOK && r.Checker != nil {
-		if cr.Result, cr.Error, err = j.runChecker(ctx, n, c.Name, in, outPath); err != nil {
+		if cr.Result, cr.Error, err = j.runChecker(ctx, n, c, in, outPath); err != nil {
 			return CaseResult{}, err
 		}
 	}

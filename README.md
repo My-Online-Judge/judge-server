@@ -23,7 +23,7 @@ the slot picks its identities:
 |---|---|---|
 | the submission | `12100+slot` : `12100+slot` | the image's users `code0`..`code7`; no supplementary group |
 | the compiler | `12001` : `12100+slot` | uid `compiler` |
-| the checker (compile and run) | `12003` : `12100+slot`, group `12003` | uid `spj`; group `spj` is the bundle's (the worker installs bundles as group 12003) |
+| the checker (compile and run) | `12003` : `12100+slot`, group `12003` | uid `spj`; group `spj` is the bundle's (the worker installs a checker bundle's inputs and expected outputs as group 12003, which no submission has) |
 
 (The user `code`, 12002, is not used by the engine any more; the `internal/sandbox` tests still run programs as it.)
 
@@ -92,7 +92,7 @@ the three TLS files, or with an empty client list; it never listens in plaintext
 | `OUTPUT_FILE_CAP_BYTES` | `16777216` (16 MiB) | `RLIMIT_FSIZE` of every program: the most a case's output file can hold. `serve` refuses to start unless `MAX_JOBS` x 8 x this + `GOCACHE_CAP_BYTES` fits in `WORK_DIR`'s filesystem (the default 2 x 8 x 16 MiB + 128 MiB = 384 MiB fits the 512 MiB tmpfs) |
 | `OUTPUT_RESPONSE_CAP_BYTES` | `65536` (64 KiB) | output per case returned when the request asks for it |
 | `COMPILE_MESSAGE_CAP_BYTES` | `65536` (64 KiB) | compiler output returned in a compile error |
-| `INLINE_INPUT_CAP_BYTES` | `1048576` (1 MiB) | total input of a Run's inline cases |
+| `INLINE_INPUT_CAP_BYTES` | `1048576` (1 MiB) | total input and expected output of a Run's inline cases |
 | `CGROUP_MODE` | `auto` | job cgroups (spec 14): `auto` uses them when the host delegated a usable cgroup v2 subtree and otherwise runs without, with one WARN line that says why; `required` refuses to start without them and never falls back (for hosts where the delegation is confirmed); `off` ignores them |
 | `CGROUP_ROOT` | `/oj-cgroup` | the delegated cgroup v2 subtree, mounted read-write (see Job cgroups); absolute |
 | `CGROUP_ROOT_MEMORY_MAX_BYTES`, `CGROUP_ROOT_PIDS_MAX`, `CGROUP_ROOT_CPU_MILLIS` | `0` | limits the server writes on the delegated root itself at start (0 leaves what the host set): for a root nobody set limits on, as a pod's directory under a slice, where they mirror the pod's resource limits |
@@ -178,7 +178,8 @@ entry with a `note` and no `file` says why a verdict has no program.
   filter `net` before the policy's connect check (an `IOException`, exit 1);
 - `javascript/net.js`, `php/net.php`: connect to the network; under `net` the socket is refused with `EACCES` and the
   program answers (AC), a connection that reaches the network prints `NET` (WA);
-- `checker/`: special-judge programs (`ok`, `wa`, `spj`, `spj_ce`, `spj_crash`), judged by `TestEngineCheckerCorpus`.
+- `checker/`: special-judge programs (`ok`, `wa`, `spj`, `spj_ce`, `spj_crash`), judged by `TestEngineCheckerCorpus`, and
+  `testlib`, a checker written with testlib, judged by `TestEngineTestlibChecker`.
 
 The tests also cover: output flood (truncation and `du /work` under 10 MiB afterwards), a bundle whose input file is gone,
 cancellation (the call returns in under a second, no process of the three users and no job directory is left).
@@ -202,6 +203,20 @@ Java's run command loses the security manager flags except in `TestEngineJavaWit
 `javascript`): Node cannot start two threads under `RLIMIT_AS` of twice the limit (each gets a 128 MiB stack), and would
 hang until the real-time limit instead of failing.
 
+## Checkers
+
+A checker is a C++ program run once per case, after a run that ended cleanly, as `<checker> <input> <user output> <answer>`:
+
+- exit 0 is AC, exit 1 is WA, anything else (another code, a crash, a limit) is a system error (`error` -11);
+- the answer file is the bundle's expected output, or the one a Run sent with its case. The arguments are the placeholders of
+  the command the request carries, so an older client that sends no `{answer_file_path}` still gets a two-file call.
+
+A checker whose source includes `testlib.h` (the image has it, see Image) differs in two ways: exit 2, testlib's presentation
+error, is WA; and a Run's case without an expected output is AC without running it, because testlib fails on an empty answer
+file. Any other checker gets the empty file. Partial points (`quitp`, exit 7) are not supported: a system error.
+
+What a checker prints is thrown away: testlib's messages quote the expected output.
+
 ## Seccomp
 
 The two filters (`c_cpp`: allow-list; `general`: deny-list) are ports of QingdaoU/Judger's rule sets (branch `newnew`,
@@ -218,6 +233,11 @@ Toolchains, at the paths the language rows name: `gcc`/`g++` 11.4, `openjdk-17-j
 (`tini` from Ubuntu), so zombies are reaped wherever the image runs, with no `init: true` (a k3s pod has none); `-s`
 registers tini as a child subreaper, so under docker's own init as well (compose's `init: true`) it still reaps the
 orphans itself and logs no warning. The test image runs its tests under the same tini.
+
+`/usr/local/include/testlib.h` is testlib 0.9.52, for checkers: `third_party/testlib/testlib.h`, unchanged from commit
+`93214ef6a94e3669f6a8ec452754169775eb5b07` of github.com/MikeMirzayanov/testlib (MIT, its `LICENSE` beside it), sha256
+`70683174e7e4d99a5ee46d47aa4fa2d12fc85631443181a12a2e5023152397f0`. To update, replace the file and these three values, then
+run `make sandbox-test`.
 
 Size of `judge-server:runtime` built on this machine (arm64): **1.71 GB** on disk, 435 MB compressed (Docker's content
 size); the largest parts are `golang-go` (315 MB), the JDK (258 MB) and the GCC toolchain (about 90 MB, plus `libstdc++`

@@ -25,7 +25,9 @@ import (
 //	                                  here (their group is <slot>); closeForRuns closes it to 0750
 //	                                  before the first run, so a program cannot create or change
 //	                                  anything in its working directory
-//	<id>/in/       2750 root:<slot>   inline inputs N.in (0640), written after the compile
+//	<id>/in/       2750 root:<slot>   inline inputs N.in (0640), written after the compile, and the
+//	                                  expected outputs N.ans a checker reads (0640 root:spj),
+//	                                  written after the program has run
 //	<id>/out/      2750 root:<slot>   per-case N.out and the checker's streams N.chk.out and
 //	                                  N.chk.err, created by the shim as root (0640) and, the
 //	                                  directory being setgid, in group <slot>: the job's checker
